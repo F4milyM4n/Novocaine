@@ -83,6 +83,27 @@ table lookup, independent Bench/Front Squat progression, the Threshold/Easy-pace
 pathways (including the Category 3 branch), the Settings override gate, and the pull-up
 ladder — all ported over from the same source, unchanged.
 
+### What changed in this update
+
+- **Plan tab** — a Track / Plan switcher; Plan shows all 9 passes with your current training
+  max, VDOT, bell weights and the wave level for each session.
+- **Kettlebell bell-swap tracker** — S&S, Q&D and A+A each track a current (S) and next (S+)
+  bell. Series swap to the heavier bell in the order 2, 3, 4, 5, then 1; one stage per cycle,
+  advanced by High-week RPE; after a full cycle at stage 5, S+ becomes the new S. Volumes are
+  multiples of five series: S&S 6/8/10 sets, Q&D 3/4/5 rounds, A+A 24/32/40 sets.
+- **Strength accessories** — Strength B is four rotating slots (pull, press, single-leg, core) and
+  Strength C is carry + grip. Log weight and last-set reps/seconds; the app suggests the next load
+  from an Epley estimate that carries across L/M/H. Menus are editable in Settings.
+- **Tempo density wave** — always 20 minutes at threshold: L 4x5 min / 1 min jog, M 2x10 / 2 min,
+  H 20 min continuous. Threshold and easy paces now show the treadmill speed at 1% incline.
+- **Travel Mode** — Off / Hotel gym. Gym mode swaps each session for a dumbbell/treadmill
+  equivalent at the same L/M/H volume. Alt sessions are tagged in History and never feed
+  training-max, VDOT or bell progression.
+
+Existing installs keep their data: the storage key is unchanged, and older saved data is filled
+in with defaults on load. After deploying, close and reopen the app (the service-worker cache
+version was bumped to `novocaine-v4`) to pick up the update.
+
 Before packaging, it was compiled with the TypeScript JSX transpiler (no network needed)
 and driven end-to-end in a real offline headless browser: full setup wizard, cycling
 through multiple sessions across every base type, a rollover with the independent

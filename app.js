@@ -6,6 +6,8 @@
    are inline SVG, the TM chart (was recharts) is hand-rolled SVG,
    and storage (was the Claude artifact window.storage API) is
    localStorage. Everything else is untouched from the tested source.
+   Rebuilt 2026-12 from the current JSX: Plan tab, kettlebell bell-swap tracker,
+   accessory logging, tempo density wave, treadmill pace, Travel Mode.
    ============================================================ */
 /* ---------- inline icon set (replaces lucide-react) ---------- */
 const iconBase = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
@@ -84,6 +86,16 @@ const BASE_INFO = {
     C: { name: 'A+A', full: 'Snatch (+ antagonist)', kind: 'Aerobic', color: '#4a7a8c' },
     LISS: { name: 'LISS', full: 'Low Intensity Steady State', kind: 'Aerobic', color: '#4a7a8c' },
 };
+// Which tracked kettlebell-weight bucket a base session's load belongs to — null for LISS (bodyweight/no bell).
+function kbSessionTypeFor(baseLetter) {
+    if (baseLetter === 'A')
+        return 'ss';
+    if (baseLetter === 'B')
+        return 'qnd';
+    if (baseLetter === 'C')
+        return 'aa';
+    return null;
+}
 // Mesocycle x microcycle wave — validated against Image 2, flattens to L,M,L,M,M,L,H,H,M
 const WAVE_GRID = [['L', 'M', 'L'], ['M', 'M', 'L'], ['H', 'H', 'M']];
 const WAVE_SEQ = WAVE_GRID.flat();
@@ -105,8 +117,8 @@ const DEFAULT_SETTINGS = {
         H: { sets: 2, reps: 2, pct: 90 },
     },
     ssSetsWave: { L: 6, M: 8, H: 10 },
-    qndRoundsWave: { L: 2, M: 3, H: 4 },
-    aaSetsWave: { L: 20, M: 30, H: 40 },
+    qndRoundsWave: { L: 3, M: 4, H: 5 },
+    aaSetsWave: { L: 24, M: 32, H: 40 },
     lissShort: { L: 40, M: 60, H: 80 }, // sessions attached to non-terminal LISS slots
     lissLong: { L: 60, M: 90, H: 120 }, // the "cap" LISS at the end of a 7-day pass
     // VDOT progression now uses whole-point steps from Threshold-supplement RPE — see resolveTmRows, reused for both.
@@ -115,13 +127,47 @@ const DEFAULT_SETTINGS = {
         strengthA2: 'Front Squat',
         strengthB: 'Accessory Lifts',
         strengthC: 'Loaded Carry / Grip Work',
-        enduranceA: 'Tempo — 20 min',
+        enduranceA: 'Tempo',
         enduranceB: 'Repeats (400–600m or 800m–1k)',
         enduranceC: 'Extended Aerobic',
     },
+    // Tempo = 20 min of threshold work at every level; the wave changes density (continuity), not volume,
+    // so the High-week session stays the clean 20-min reference the VDOT RPE rule reads.
+    tempoFormat: {
+        L: { reps: 4, min: 5, rest: 1 },
+        M: { reps: 2, min: 10, rest: 2 },
+        H: { reps: 1, min: 20, rest: 0 },
+    },
+    // Accessory waves mirror the lifts: more reps / lighter at L, fewer / heavier at H. Capped at RPE 8.
+    accessoryScheme: {
+        reps: { L: { sets: 3, lo: 10, hi: 12, rpe: 7 }, M: { sets: 2, lo: 6, hi: 8, rpe: 8 }, H: { sets: 2, lo: 3, hi: 5, rpe: 8 } },
+        time: { L: { sets: 3, lo: 40, hi: 60, rpe: 7 }, M: { sets: 2, lo: 30, hi: 40, rpe: 8 }, H: { sets: 2, lo: 20, hi: 30, rpe: 8 } },
+    },
+    // Each slot rotates to the next exercise every pass (editable in Settings, one per line).
+    accessoryMenus: {
+        pull: ['One-Arm Dumbbell Row', 'Ring Row', 'Barbell Row'],
+        press: ['Barbell Overhead Press', 'Landmine Press', 'Half-Kneeling Kettlebell Press'],
+        leg: ['Rear-Foot Elevated Split Squat', 'Step-Up', 'Reverse Lunge'],
+        core: ['Ab Wheel Rollout', 'Pallof Press', 'Hanging Knee Raise'],
+        carry: ['Farmer Carry', 'Suitcase Carry', 'Rack Carry'],
+        grip: ['Dead Hang', 'Plate Pinch Hold', 'Towel Hang'],
+    },
 };
-const DEFAULT_PROFILE = { tm: { bench: 0, frontSquat: 0 }, vdot: 0, raceDist: 5000, raceTime: 20 };
-const DEFAULT_PROGRESS = { passIndex: 0, sessionIndexInPass: 0, cycleCount: 0, rpeThisCycleBench: [], rpeThisCycleSquat: [], rpeThisCycleLM: [], rpeThisCycleThreshold: [], rpeThisCycleEasy: [] };
+const DEFAULT_PROFILE = {
+    tm: { bench: 0, frontSquat: 0 },
+    vdot: 0,
+    raceDist: 5000,
+    raceTime: 20,
+    // Last logged set per accessory exercise: { [name]: { weight, result, rpe, lo, hi, level, date } }
+    accessoryLog: {},
+    // Bell-swap progression, one tracked weight per KB session type (no separate swing/get-up weight).
+    kettlebells: {
+        ss: { current: 0, next: 0, stage: 0 },
+        qnd: { current: 0, next: 0, stage: 0 },
+        aa: { current: 0, next: 0, stage: 0 },
+    },
+};
+const DEFAULT_PROGRESS = { passIndex: 0, sessionIndexInPass: 0, cycleCount: 0, travelMode: null, rpeThisCycleBench: [], rpeThisCycleSquat: [], rpeThisCycleLM: [], rpeThisCycleThreshold: [], rpeThisCycleEasy: [], rpeThisCycleSS: [], rpeThisCycleQnD: [], rpeThisCycleAA: [] };
 /* ---------- math: Daniels-Gilbert VDOT (used only to derive VDOT from a race time) ---------- */
 function vo2FromVelocity(v) { return -4.6 + 0.182258 * v + 0.000104 * v * v; }
 function pctVO2FromTime(t) { return 0.8 + 0.1894393 * Math.exp(-0.012778 * t) + 0.2989558 * Math.exp(-0.1932605 * t); }
@@ -228,6 +274,94 @@ function stepTmRows(tm, rows) {
     const nextIdx = Math.max(0, Math.min(TM_TABLE.length - 1, idx + rows));
     return TM_TABLE[nextIdx][0];
 }
+/* ---------- Kettlebell bell-swap progression (S&S / Q&D / A+A) ----------
+   Every KB session is built from fixed-size SERIES: S&S = 2 sets, Q&D = 1 round
+   (4x5 swings), A+A = 8 sets. Wave levels L/M/H run 3/4/5 series. The swap moves
+   through 6 stages (0-5) over a 5-slot pattern; slots swap to S+ in this order:
+   series 2, 3, 4, 5, then series 1 last:
+     0 S/S/S/S/S   1 S/S+/S/S/S   2 S/S+/S+/S/S   3 S/S+/S+/S+/S   4 S/S+/S+/S+/S+   5 S+ x5
+   Lower levels use the first 3 or 4 slots of the same pattern. The stage advances at
+   cycle rollover from RPE (same tiering as TM). After a full cycle at stage 5, the next
+   rollover promotes S+ to the new S (stage 0) and waits for a new "next" weight. */
+const KB_SERIES_SIZE = { ss: 2, qnd: 1, aa: 8 };
+const KB_MAX_STAGE = 5;
+const KB_SWAP_ORDER = [1, 2, 3, 4, 0]; // series index (0-based) that swaps to S+ at stage 1..5
+const KB_EMPTY = { current: 0, next: 0, stage: 0 };
+function kbWaveFor(sessionType, settings) {
+    return sessionType === 'ss' ? settings.ssSetsWave : sessionType === 'qnd' ? settings.qndRoundsWave : settings.aaSetsWave;
+}
+function getKb(profile, sessionType) {
+    const kb = (profile && profile.kettlebells && profile.kettlebells[sessionType]) || KB_EMPTY;
+    return { current: kb.current || 0, next: kb.next || 0, stage: Math.min(kb.stage || 0, KB_MAX_STAGE) };
+}
+// Which series (0-based) are on S+ at a given stage — independent of level.
+function kbSwappedSet(stage) {
+    return new Set(KB_SWAP_ORDER.slice(0, Math.max(0, Math.min(KB_MAX_STAGE, stage))));
+}
+function kbPatternText(stage, seriesCount, sep) {
+    const swapped = kbSwappedSet(stage);
+    return Array.from({ length: seriesCount }, (_, i) => (swapped.has(i) ? 'S+' : 'S')).join(sep === undefined ? '/' : sep);
+}
+function kbBreakdownFor(sessionType, level, settings, kb) {
+    if (!kb || !kb.current)
+        return null;
+    const total = kbWaveFor(sessionType, settings)[level];
+    const size = KB_SERIES_SIZE[sessionType];
+    const count = Math.max(1, Math.ceil(total / size));
+    const stage = kb.next ? Math.min(kb.stage || 0, KB_MAX_STAGE) : 0; // no next bell yet -> nothing swaps
+    const swapped = kbSwappedSet(stage);
+    const series = Array.from({ length: count }, (_, i) => ({
+        index: i, from: i * size + 1, to: Math.min((i + 1) * size, total), plus: swapped.has(i),
+    }));
+    const hasPlus = series.some((x) => x.plus);
+    return {
+        total, size, count, stage, series, hasPlus, current: kb.current, next: kb.next,
+        pattern: series.map((x) => (x.plus ? 'S+' : 'S')).join('/'),
+        // n = 1-based set (round for Q&D). Label like "S+ 32" or just "24" when nothing has swapped.
+        labelForUnit: (n) => {
+            const sr = series.find((x) => n >= x.from && n <= x.to);
+            const plus = !!(sr && sr.plus);
+            return hasPlus ? `${plus ? 'S+' : 'S'} ${plus ? kb.next : kb.current}` : `${kb.current}`;
+        },
+    };
+}
+// One readable line: "S/S+/S/S/S · S 24 · S+ 32 · Sets 3–4 on S+" (adjacent S+ series merge into one range)
+function kbLineFor(bd, sessionType) {
+    if (!bd)
+        return '';
+    if (!bd.hasPlus)
+        return `@ ${bd.current}`;
+    const runs = [];
+    bd.series.filter((x) => x.plus).forEach((x) => {
+        const last = runs[runs.length - 1];
+        if (last && last.to + 1 === x.from)
+            last.to = x.to;
+        else
+            runs.push({ from: x.from, to: x.to });
+    });
+    const ranges = runs.map((r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`)).join(', ');
+    const plural = sessionType === 'qnd' ? (runs.length > 1 || runs[0].from !== runs[0].to ? 'Rounds' : 'Round') : 'Sets';
+    return `${bd.pattern} · S ${bd.current} · S+ ${bd.next} · ${plural} ${ranges} on S+`;
+}
+function applyKbDelta(kettlebells, delta, settings) {
+    const safe = kettlebells || {};
+    const out = {};
+    ['ss', 'qnd', 'aa'].forEach((type) => {
+        const entry = { ...getKb({ kettlebells: safe }, type) };
+        const d = (delta && delta[type]) || 0;
+        if (entry.next && entry.stage >= KB_MAX_STAGE) {
+            // A full cycle was trained all on S+ — it becomes the new S.
+            entry.current = entry.next;
+            entry.next = 0;
+            entry.stage = 0;
+        }
+        else if (d) {
+            entry.stage = Math.min(KB_MAX_STAGE, entry.stage + d);
+        }
+        out[type] = entry;
+    });
+    return out;
+}
 /* ---------- Progression rule, shared by TM (rows) and VDOT (whole points) ----------
    Both use the identical RPE tiering — only the unit differs (5lb table row vs 1 VDOT point):
    RPE 8-9  -> standard advance, +1
@@ -250,6 +384,13 @@ function resolveLiftRows(avg) {
     if (avg == null)
         return { rows: 0, label: 'No session logged this cycle', noData: true };
     return resolveTmRows(avg);
+}
+// Kettlebell bell-swap progression reuses the identical RPE tiering — "stages" instead of "rows."
+function resolveKbStages(avg) {
+    if (avg == null)
+        return { stages: 0, label: 'No session logged this cycle', noData: true };
+    const r = resolveTmRows(avg);
+    return { stages: r.rows, label: r.label };
 }
 /* ---------- Category 3 VDOT rule (no Threshold/Tempo session exists in cat 3) ----------
    Uses Extended Aerobic (Easy-pace, target RPE 3-4) High-week RPE instead:
@@ -361,11 +502,12 @@ function prescriptionFor(baseLetter, level, isTerminalLiss, settings, profile, s
     return { headline: '—', detail: '' };
 }
 /* ---------- interval timer phase builders ---------- */
-function buildQndPhases(rounds) {
+function buildQndPhases(rounds, bellFor, swingName = 'Swings') {
     const phases = [];
     for (let r = 1; r <= rounds; r++) {
+        const bell = bellFor ? bellFor(r) : null;
         for (let i = 1; i <= 4; i++)
-            phases.push({ label: `Round ${r} — Swings`, sub: `Set ${i}/4 · 5 reps`, seconds: 30 });
+            phases.push({ label: `Round ${r} — ${swingName}`, sub: `Set ${i}/4 · 5 reps${bell ? ` · ${bell}` : ''}`, seconds: 30 });
         phases.push({ label: `Round ${r} — Rest`, sub: 'before Pushups', seconds: 60 });
         for (let i = 1; i <= 4; i++)
             phases.push({ label: `Round ${r} — Pushups`, sub: `Set ${i}/4 · 5 reps`, seconds: 30 });
@@ -375,10 +517,10 @@ function buildQndPhases(rounds) {
     phases.push({ label: 'Complete', sub: `${rounds} round${rounds > 1 ? 's' : ''} done`, seconds: null, done: true });
     return phases;
 }
-function buildAaPhases(sets) {
+function buildAaPhases(sets, bellFor, moveName) {
     const phases = [];
     for (let i = 1; i <= sets; i++)
-        phases.push({ label: `Set ${i}/${sets}`, sub: '5 reps, alternate side', seconds: 75 });
+        phases.push({ label: `Set ${i}/${sets}`, sub: `${moveName ? `${moveName} · ` : ''}5 reps, alternate side${bellFor ? ` · ${bellFor(i)}` : ''}`, seconds: 75 });
     phases.push({ label: 'Complete', sub: `${sets} sets done`, seconds: null, done: true });
     return phases;
 }
@@ -403,12 +545,178 @@ function supplementPrescriptionFor(slot, settings, profile) {
     const name = exerciseFor(slot, settings.exerciseNames);
     if (slot.track === 'strength') {
         if (slot.base !== 'A')
-            return { name, mode: 'freeform' }; // Accessory Lifts / Loaded Carry — log your own numbers
+            return { name, mode: 'accessory', base: slot.base }; // B = Accessory Lifts (4 slots), C = Loaded Carry / Grip (2 slots)
         const tmKey = slot.aOccurrence === 1 ? 'bench' : 'frontSquat';
         return { name, tmKey, mode: 'strength', includesPullup: true };
     }
     const zone = slot.base === 'C' ? 'easy' : slot.base === 'B' ? 'repetition' : 'threshold'; // A (Tempo)→Threshold, B (Repeats)→Repetition, C (Extended Aerobic, after A+A)→Easy
     return { name, zone, mode: 'endurance' };
+}
+/* ---------- Tempo density wave ---------- */
+function tempoFormatFor(level, settings) {
+    const f = settings.tempoFormat && settings.tempoFormat[level];
+    if (!f)
+        return null;
+    return {
+        ...f, total: f.reps * f.min,
+        text: f.reps === 1 ? `${f.min} min continuous` : `${f.reps}×${f.min} min, ${f.rest} min easy jog between`,
+        short: f.reps === 1 ? `${f.min}′ cont.` : `${f.reps}×${f.min}′/${f.rest}′`,
+    };
+}
+/* ---------- Accessories (Strength B = 4 slots, Strength C = 2 slots), rotating menus + logged loads ----------
+   Load suggestion is autoregulated from the last logged set of that exercise: Epley e1RM, crediting the
+   reps in reserve implied by the RPE it was logged at, plus one rep for hitting the top of the range (the
+   "double" in double progression). Because it's an e1RM, the suggestion carries correctly across L/M/H
+   changes in rep range. Time-based slots (carry/grip) use a simple rule: hit the top -> +5 lb. */
+const ACCESSORY_SLOTS = {
+    B: [
+        { key: 'pull', label: 'Horizontal Pull', kind: 'reps' },
+        { key: 'press', label: 'Overhead Press', kind: 'reps' },
+        { key: 'leg', label: 'Single-Leg Lower', kind: 'reps' },
+        { key: 'core', label: 'Anti-Rotation Core', kind: 'reps' },
+    ],
+    C: [
+        { key: 'carry', label: 'Loaded Carry', kind: 'time' },
+        { key: 'grip', label: 'Grip', kind: 'time' },
+    ],
+};
+const ACCESSORY_INCREMENT = 5;
+function roundToIncrement(x) { return Math.max(0, Math.floor(x / ACCESSORY_INCREMENT + 0.5) * ACCESSORY_INCREMENT); }
+function accessoryNameFor(slotKey, menus, absPass) {
+    const list = ((menus && menus[slotKey]) || []).filter(Boolean);
+    return list.length ? list[absPass % list.length] : null;
+}
+function accessoryE1(last) {
+    const rir = Math.max(0, 10 - (last.rpe || 8));
+    const bonus = last.result >= last.hi ? 1 : 0;
+    return last.weight * (1 + (last.result + rir + bonus) / 30);
+}
+function accessorySchemeText(kind, sc) {
+    return `${sc.sets} × ${sc.lo}–${sc.hi}${kind === 'time' ? ' s' : ''} @ RPE ${sc.rpe}`;
+}
+function accessorySuggest(kind, sc, last) {
+    if (!last)
+        return { weight: null, text: `No history — pick a load you can move for ${sc.lo}–${sc.hi}${kind === 'time' ? ' s' : ' reps'} at RPE ${sc.rpe}` };
+    const lastText = `last ${last.weight > 0 ? `${last.weight} lb × ` : ''}${last.result}${kind === 'time' ? ' s' : ''}`;
+    if (!(last.weight > 0))
+        return { weight: 0, text: `Bodyweight — ${lastText}; aim for ${sc.lo}–${sc.hi}${kind === 'time' ? ' s' : ''}` };
+    let w;
+    if (kind === 'time') {
+        w = last.result >= last.hi ? last.weight + ACCESSORY_INCREMENT : last.result < last.lo ? Math.max(0, last.weight - ACCESSORY_INCREMENT) : last.weight;
+    }
+    else {
+        w = roundToIncrement(accessoryE1(last) / (1 + (sc.hi + (10 - sc.rpe)) / 30));
+    }
+    return { weight: w, text: `Suggested ${w} lb (${lastText})` };
+}
+function accessoryRowsFor(base, level, settings, profile, absPass) {
+    const slots = ACCESSORY_SLOTS[base];
+    if (!slots)
+        return null;
+    return slots.map((slot) => {
+        const name = accessoryNameFor(slot.key, settings.accessoryMenus, absPass);
+        const sc = settings.accessoryScheme[slot.kind][level];
+        const last = name ? ((profile.accessoryLog || {})[name] || null) : null;
+        return { ...slot, name, scheme: sc, last, suggest: name ? accessorySuggest(slot.kind, sc, last) : null };
+    });
+}
+// Short multi-line summary of one slot at one wave level, for the Plan tab. Uses the
+// current TM/VDOT/kettlebell snapshot — numbers shown will auto-adjust as those progress.
+/* ---------- Travel Mode: equipment-light alt sessions ----------
+   An alt keeps the slot's position and its L/M/H level but swaps the content for something doable in a hotel.
+   Alt sessions are flagged and never feed TM / VDOT / bell progression: different movements and load basis
+   would pollute the RPE averages those rules depend on. Volumes still follow the wave (sets, rounds, minutes).
+   Hotel-gym only: nothing bodyweight reproduces the swing / snatch / get-up patterns, and the sequence never
+   advances on its own, so with no equipment you simply don't log. Judgment call (edit here): strength alts
+   are moderate-rep RPE work because max-strength loading can't be reproduced with hotel dumbbells. */
+const TRAVEL_MODES = { gym: 'Hotel gym' };
+const TRAVEL_STRENGTH = { L: { sets: 2, reps: 10, rpe: 7 }, M: { sets: 3, reps: 8, rpe: 7 }, H: { sets: 3, reps: 6, rpe: 8 } };
+const TRAVEL_MOVES = {
+    gym: { swing: 'DB Swings', swingLc: 'DB swings', swingReps: 10, getup: 'DB Get-Ups', getupNote: 'moderate dumbbell', bench: 'DB Bench Press', squat: 'DB Goblet Squat', pull: 'Pull-Up ladder (lat pulldown if no bar)' },
+};
+const TRAVEL_ACCESSORY_MENUS = {
+    gym: { pull: ['One-Arm DB Row', 'DB Chest-Supported Row', 'DB Bent-Over Row'], press: ['DB Overhead Press', 'DB Push Press', 'Half-Kneeling DB Press'], leg: ['DB Split Squat', 'DB Step-Up', 'DB Reverse Lunge'], core: ['Dead Bug', 'Hanging Knee Raise', 'V-Up'], carry: ['DB Farmer Carry', 'DB Suitcase Carry', 'DB Rack Carry'], grip: ['DB Hold', 'Dead Hang (bar)', 'Plate Pinch Hold'] },
+};
+function travelPrescriptionFor(baseLetter, level, isTerminalLiss, settings, profile, mode) {
+    const mv = TRAVEL_MOVES[mode];
+    if (baseLetter === 'LISS') {
+        const range = isTerminalLiss ? settings.lissLong : settings.lissShort;
+        const p = profile.vdot ? paceForZone(profile.vdot, 'easy') : null;
+        return {
+            headline: `${range[level]} min`,
+            detail: `RPE 3–4, conversational. Treadmill, bike or elliptical${p ? ` — on the treadmill: ${p.mph} mph @1% (easy pace ${p.pace})` : ''}.`,
+        };
+    }
+    if (baseLetter === 'A') {
+        const sets = settings.ssSetsWave[level], reps = mv.swingReps;
+        return {
+            headline: `${sets * reps} ${mv.swingLc} → ${sets} get-ups`,
+            detail: `All ${sets} sets of ${reps} ${mv.swingLc} first, then all ${sets} get-up sets (1 rep each, alternating sides, ${mv.getupNote}). Don't mix the two. Use the heaviest dumbbell you can swing crisply.`,
+        };
+    }
+    if (baseLetter === 'B') {
+        const rounds = settings.qndRoundsWave[level];
+        return {
+            headline: `${rounds} round${rounds > 1 ? 's' : ''}`,
+            detail: `Each round: 4×5 ${mv.swingLc} on the :30, rest 1:00, then 4×5 pushups on the :30.`,
+        };
+    }
+    if (baseLetter === 'C') {
+        const sets = settings.aaSetsWave[level], min = (sets * 75) / 60;
+        const p = profile.vdot ? paceForZone(profile.vdot, 'easy') : null;
+        return { headline: `${sets} sets × 5`, detail: `Light-to-moderate DB snatch, alternate sides — new set every 75s.${p ? ` No dumbbell? Treadmill ${min} min at ${p.mph} mph @1% (easy pace ${p.pace}).` : ''}` };
+    }
+    return { headline: '—', detail: '' };
+}
+function travelStrengthFor(supp, level, mode) {
+    const sc = TRAVEL_STRENGTH[level], mv = TRAVEL_MOVES[mode];
+    return { name: supp.tmKey === 'bench' ? mv.bench : mv.squat, sets: sc.sets, reps: sc.reps, rpe: sc.rpe, pullup: supp.includesPullup ? `${mv.pull}: ${pullupLadderText(level)}` : null };
+}
+function travelAccessoryRows(base, level, settings, mode, absPass) {
+    const slots = ACCESSORY_SLOTS[base];
+    if (!slots)
+        return null;
+    return slots.map((sl) => ({ key: sl.key, label: sl.label, kind: sl.kind, scheme: settings.accessoryScheme[sl.kind][level], name: accessoryNameFor(sl.key, TRAVEL_ACCESSORY_MENUS[mode], absPass) }));
+}
+function planSlotSummary(baseLetter, slot, level, isTerminalLiss, settings, profile, travelMode) {
+    const base = travelMode ? travelPrescriptionFor(baseLetter, level, isTerminalLiss, settings, profile, travelMode) : prescriptionFor(baseLetter, level, isTerminalLiss, settings, profile, slot);
+    const lines = [base.headline];
+    const kbType = travelMode ? null : kbSessionTypeFor(baseLetter);
+    if (kbType) {
+        const bd = kbBreakdownFor(kbType, level, settings, getKb(profile, kbType));
+        if (bd)
+            lines.push(bd.hasPlus ? `${bd.pattern} · ${bd.current}/${bd.next}` : `@ ${bd.current}`);
+    }
+    const supp = supplementPrescriptionFor(slot, settings, profile);
+    if (supp) {
+        if (supp.mode === 'strength' && travelMode) {
+            const ts = travelStrengthFor(supp, level, travelMode);
+            lines.push(`${ts.name} ${ts.sets}×${ts.reps} @ RPE ${ts.rpe}`);
+            if (supp.includesPullup)
+                lines.push(`Pull-Up ${pullupLadderText(level)}`);
+        }
+        else if (supp.mode === 'strength') {
+            const load = profile.tm[supp.tmKey] ? tmTableLookup(profile.tm[supp.tmKey], settings.strengthScheme[level].pct) : null;
+            lines.push(`${supp.name}${load ? ` ${settings.strengthScheme[level].sets}×${settings.strengthScheme[level].reps} @ ${load}` : ''}`);
+            if (supp.includesPullup)
+                lines.push(`Pull-Up ${pullupLadderText(level)}`);
+        }
+        else if (supp.mode === 'endurance') {
+            const lookupVdot = supp.zone === 'threshold' ? profile.vdot - 1 : profile.vdot;
+            const p = profile.vdot ? paceForZone(lookupVdot, supp.zone) : null;
+            const tf = supp.zone === 'threshold' ? tempoFormatFor(level, settings) : null;
+            lines.push(`${supp.name}${tf ? ` ${tf.short}` : ''}${p ? ` · ${p.pace} · ${p.mph} mph TM` : ''}`);
+        }
+        else if (supp.mode === 'accessory') {
+            const kind = ACCESSORY_SLOTS[supp.base][0].kind;
+            const sc = settings.accessoryScheme[kind][level];
+            lines.push(supp.base === 'B' ? `4 accessories · ${sc.sets}×${sc.lo}–${sc.hi}` : `Carry + Grip · ${sc.sets}×${sc.lo}–${sc.hi}s`);
+        }
+        else {
+            lines.push(supp.name);
+        }
+    }
+    return lines;
 }
 /* ---------- UI atoms ---------- */
 function Badge({ color, children }) {
@@ -480,7 +788,7 @@ function IntervalTimer({ title, phases, onClose }) {
                 phases.length))));
 }
 /* ---------- S&S Set Tracker — swings, then get-ups (alternating side) ---------- */
-function SsSetTracker({ totalSets }) {
+function SsSetTracker({ totalSets, bellFor, swingName = 'Swings', getupName = 'Get-Ups' }) {
     const [phase, setPhase] = useState('swings'); // 'swings' | 'getups' | 'done'
     const [count, setCount] = useState(0);
     function next() {
@@ -505,20 +813,27 @@ function SsSetTracker({ totalSets }) {
     function reset() { setPhase('swings'); setCount(0); }
     const swingSide = count % 2 === 0 ? 'LEFT' : 'RIGHT';
     const getupSide = count % 2 === 0 ? 'LEFT' : 'RIGHT';
-    const label = phase === 'done' ? 'Set Tracker · Complete' : phase === 'swings' ? `Swings · ${count}/${totalSets}` : `Get-Ups · ${count}/${totalSets}`;
+    const label = phase === 'done' ? 'Set Tracker · Complete' : phase === 'swings' ? `${swingName} · ${count}/${totalSets}` : `${getupName} · ${count}/${totalSets}`;
     return (React.createElement("div", { className: "mt-4 border-t pt-4", style: { borderColor: '#2c2f26' } },
         React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest mb-2", style: { color: '#8b9078' } }, label),
         phase === 'done' ? (React.createElement("div", { className: "flex items-center justify-between" },
-            React.createElement("span", { className: "text-sm", style: { color: '#6b7a4f' } }, "Swings and get-ups both logged."),
+            React.createElement("span", { className: "text-sm", style: { color: '#6b7a4f' } },
+                swingName,
+                " and ",
+                getupName.toLowerCase(),
+                " both logged."),
             React.createElement("button", { onClick: reset, className: "px-3 py-1.5 border rounded-sm text-xs font-mono", style: { borderColor: '#2c2f26', color: '#8b9078' } },
                 React.createElement(RotateCcw, { size: 12, className: "inline mr-1" }),
                 "Reset"))) : phase === 'swings' ? (React.createElement("div", { className: "flex items-center gap-3" },
             React.createElement("div", { className: "flex-1 text-center py-3 rounded-sm font-display text-xl tracking-widest", style: { backgroundColor: '#4a7a8c22', color: '#8fb4c2', border: '2px solid #4a7a8c' } },
                 swingSide,
                 " \u00B7 SET ",
-                count + 1),
+                count + 1,
+                bellFor ? ` · ${bellFor(count + 1)}` : ''),
             React.createElement("button", { onClick: next, className: "px-4 py-3 rounded-sm text-sm font-medium", style: { backgroundColor: '#c99a2e', color: '#14161a' } }, "Next"))) : (React.createElement("div", { className: "flex items-center gap-3" },
-            React.createElement("div", { className: "flex-1 text-center py-3 rounded-sm font-display text-2xl tracking-widest", style: { backgroundColor: '#6b7a4f22', color: '#a9b98f', border: '2px solid #6b7a4f' } }, getupSide),
+            React.createElement("div", { className: "flex-1 text-center py-3 rounded-sm font-display text-2xl tracking-widest", style: { backgroundColor: '#6b7a4f22', color: '#a9b98f', border: '2px solid #6b7a4f' } },
+                getupSide,
+                bellFor ? ` · ${bellFor(count + 1)}` : ''),
             React.createElement("button", { onClick: next, className: "px-4 py-3 rounded-sm text-sm font-medium", style: { backgroundColor: '#c99a2e', color: '#14161a' } }, "Next")))));
 }
 /* ---------- Setup Wizard ---------- */
@@ -618,6 +933,37 @@ function CycleTrack({ passIndex, sessionIndexInPass, baseList }) {
                     color: i <= sessionIndexInPass ? '#e7e4d9' : '#5a5f4c',
                 } }, BASE_INFO[b].name)))))));
 }
+/* ---------- Plan tab — the full 9-pass wave at a glance ---------- */
+function PlanTab({ settings, profile, progress, baseList, passSlots }) {
+    const cols = Math.min(baseList.length, 5);
+    const travel = progress.travelMode === 'gym' ? 'gym' : null;
+    return (React.createElement("div", { className: "space-y-3" },
+        travel && React.createElement("p", { className: "text-xs", style: { color: '#c99a2e' } },
+            "Travel Mode (",
+            TRAVEL_MODES[travel],
+            "): showing alt sessions. Turn it off on the Track tab to see your home plan."),
+        React.createElement("p", { className: "text-xs", style: { color: '#8b9078' } }, "All 9 passes, using your current training max, VDOT, and kettlebell weights \u2014 each will auto-adjust as you progress."),
+        WAVE_SEQ.map((lvl, passI) => {
+            const isCurrent = passI === progress.passIndex;
+            return (React.createElement("div", { key: passI, className: "rounded-sm border p-3", style: isCurrent ? { borderColor: '#c99a2e', backgroundColor: '#c99a2e0f' } : { borderColor: '#2c2f26' } },
+                React.createElement("div", { className: "flex items-center justify-between mb-2" },
+                    React.createElement("span", { className: "font-mono text-xs", style: { color: isCurrent ? '#c99a2e' : '#8b9078' } },
+                        "Pass ",
+                        passI + 1,
+                        " / 9",
+                        isCurrent ? ' · Current' : ''),
+                    React.createElement(LevelChip, { level: lvl })),
+                React.createElement("div", { className: "grid gap-1.5", style: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } }, baseList.map((b, j) => {
+                    const slot = passSlots[j];
+                    const isTerminalLiss = b === 'LISS' && j === baseList.length - 1;
+                    const lines = planSlotSummary(b, slot, lvl, isTerminalLiss, settings, profile, travel);
+                    const isCurrentSession = isCurrent && j === progress.sessionIndexInPass;
+                    return (React.createElement("div", { key: j, className: "rounded-[2px] p-1.5 border text-left", style: { borderColor: isCurrentSession ? BASE_INFO[b].color : '#2c2f2680', backgroundColor: BASE_INFO[b].color + '12' } },
+                        React.createElement("div", { className: "font-mono text-[10px] uppercase tracking-wide", style: { color: BASE_INFO[b].color } }, BASE_INFO[b].name),
+                        lines.map((ln, k) => (React.createElement("div", { key: k, className: "text-[10px] leading-tight mt-0.5", style: { color: k === 0 ? '#e7e4d9' : '#8b9078' } }, ln)))));
+                }))));
+        })));
+}
 /* ---------- Training Max Progress Chart (hand-rolled SVG, no chart library) ---------- */
 function TmProgressChart({ tmHistory }) {
     if (!tmHistory || tmHistory.length === 0) {
@@ -651,7 +997,7 @@ function TmProgressChart({ tmHistory }) {
                 " Front Squat"))));
 }
 /* ---------- Rollover Modal ---------- */
-function RolloverModal({ avgBench, avgSquat, lmSuggest, avgThreshold, avgEasy, category, currentTm, currentVdot, onApply, onDismiss }) {
+function RolloverModal({ avgBench, avgSquat, lmSuggest, avgThreshold, avgEasy, avgSS, avgQnD, avgAA, category, currentTm, currentVdot, kettlebells, settings, onApply, onDismiss }) {
     const usesEasyPathway = category === 3;
     const thresholdResult = usesEasyPathway ? null : (avgThreshold != null ? resolveTmRows(avgThreshold) : null);
     const easyResult = usesEasyPathway ? resolveEasyVdotRule(avgEasy) : null;
@@ -663,6 +1009,19 @@ function RolloverModal({ avgBench, avgSquat, lmSuggest, avgThreshold, avgEasy, c
     const newVdot = currentVdot ? Math.max(0, currentVdot + vdotPoints) : currentVdot;
     const rowColorFor = (rows) => rows === 0 ? '#8b9078' : rows === 1 ? '#8fac6f' : rows === 2 ? '#c99a2e' : '#c76b52';
     const vdotColor = vdotPoints === 0 ? '#8b9078' : vdotPoints === 1 ? '#8fac6f' : vdotPoints === 2 ? '#c99a2e' : '#c76b52';
+    const kbLabels = { ss: 'S&S Kettlebell', qnd: 'Q&D Kettlebell', aa: 'A+A Kettlebell' };
+    const kbAvgs = { ss: avgSS, qnd: avgQnD, aa: avgAA };
+    const kbResults = {};
+    const kbPreviews = {};
+    ['ss', 'qnd', 'aa'].forEach((type) => {
+        const kb = getKb({ kettlebells }, type);
+        kbResults[type] = resolveKbStages(kbAvgs[type]);
+        if (kb.current) {
+            const promotes = !!(kb.next && kb.stage >= KB_MAX_STAGE);
+            const after = promotes ? 0 : Math.min(KB_MAX_STAGE, kb.stage + kbResults[type].stages);
+            kbPreviews[type] = { before: kb.stage, after, promotes, kb };
+        }
+    });
     return (React.createElement("div", { className: "fixed inset-0 flex items-center justify-center p-4 z-50", style: { backgroundColor: 'rgba(0,0,0,0.88)' } },
         React.createElement("div", { className: "rounded-sm p-6 max-w-sm w-full border", style: { backgroundColor: '#1d2019', borderColor: '#3d4130' } },
             React.createElement("div", { className: "flex items-center gap-2 mb-3" },
@@ -735,6 +1094,34 @@ function RolloverModal({ avgBench, avgSquat, lmSuggest, avgThreshold, avgEasy, c
                         currentVdot.toFixed(1),
                         " \u2192 ",
                         React.createElement("span", { style: { color: '#e7e4d9' } }, newVdot.toFixed(1))))))))),
+            Object.keys(kbPreviews).length > 0 && (React.createElement("div", { className: "mb-3" },
+                React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest mb-1.5", style: { color: '#8b9078' } }, "Kettlebell Bell-Swap"),
+                ['ss', 'qnd', 'aa'].filter((type) => kbPreviews[type]).map((type) => {
+                    const prev = kbPreviews[type];
+                    const res = kbResults[type];
+                    return (React.createElement("div", { key: type, className: "rounded-sm p-3 mb-2 border", style: { borderColor: prev.promotes ? '#c99a2e66' : '#2c2f26', backgroundColor: prev.promotes ? '#c99a2e14' : '#14161a' } },
+                        React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest mb-1", style: { color: '#8b9078' } }, kbLabels[type]),
+                        prev.promotes ? (React.createElement("div", { className: "text-xs font-mono", style: { color: '#c99a2e' } },
+                            "Full cycle trained all on S+ \u2014 ",
+                            prev.kb.next,
+                            " becomes the current bell and the pattern resets to stage 0. Set a new \"next\" weight in Settings to keep progressing.")) : res.noData ? (React.createElement("div", { className: "text-xs font-mono", style: { color: '#8b9078' } }, res.label)) : (React.createElement(React.Fragment, null,
+                            React.createElement("div", { className: "font-mono text-sm mb-0.5", style: { color: rowColorFor(res.stages) } },
+                                res.label,
+                                " \u2014 ",
+                                res.stages === 0 ? 'no change' : `+${res.stages} stage${res.stages > 1 ? 's' : ''}${prev.kb.next ? '' : ' (no next bell weight set yet)'}`),
+                            React.createElement("div", { className: "text-xs font-mono", style: { color: '#8b9078' } },
+                                "Stage ",
+                                prev.before,
+                                "/",
+                                KB_MAX_STAGE,
+                                " \u2192 ",
+                                React.createElement("span", { style: { color: '#e7e4d9' } },
+                                    prev.after,
+                                    "/",
+                                    KB_MAX_STAGE),
+                                " \u00B7 ",
+                                kbPatternText(prev.after, 5))))));
+                }))),
             lmSuggest && (React.createElement("div", { className: "rounded-sm p-3 mb-3 border", style: { borderColor: '#c99a2e55', backgroundColor: '#c99a2e14' } },
                 React.createElement("div", { className: "text-xs", style: { color: '#e7e4d9' } },
                     "One or more Low/Medium-week sessions logged RPE \u22645 this cycle \u2014 consider bumping an ",
@@ -742,7 +1129,7 @@ function RolloverModal({ avgBench, avgSquat, lmSuggest, avgThreshold, avgEasy, c
                     " on top of the above. Not applied automatically."))),
             React.createElement("div", { className: "flex gap-2 justify-end mt-2" },
                 React.createElement("button", { onClick: onDismiss, className: "px-3 py-2 text-sm font-mono uppercase tracking-wide", style: { color: '#8b9078' } }, "Skip"),
-                React.createElement("button", { onClick: () => onApply(benchResult.rows, squatResult.rows, vdotPoints), className: "px-4 py-2 rounded-sm text-sm font-medium", style: { backgroundColor: '#c99a2e', color: '#14161a' } }, "Apply & Continue")))));
+                React.createElement("button", { onClick: () => onApply(benchResult.rows, squatResult.rows, vdotPoints, { ss: kbResults.ss.stages, qnd: kbResults.qnd.stages, aa: kbResults.aa.stages }), className: "px-4 py-2 rounded-sm text-sm font-medium", style: { backgroundColor: '#c99a2e', color: '#14161a' } }, "Apply & Continue")))));
 }
 /* ---------- Settings Panel ---------- */
 function SettingsPanel({ settings, profile, tmHistory, onSave, onClose, onReset }) {
@@ -751,6 +1138,7 @@ function SettingsPanel({ settings, profile, tmHistory, onSave, onClose, onReset 
     const [tab, setTab] = useState('settings'); // 'settings' | 'progress'
     const [tmUnlocked, setTmUnlocked] = useState(false);
     const [confirmReset, setConfirmReset] = useState(false);
+    const [menuText, setMenuText] = useState(() => Object.fromEntries(Object.entries(settings.accessoryMenus || {}).map(([k, v]) => [k, (v || []).join('\n')])));
     const labelStyle = { color: '#8b9078' };
     const fieldStyle = { backgroundColor: '#14161a', borderColor: '#2c2f26', color: '#e7e4d9' };
     const whiteFieldStyle = { backgroundColor: '#ffffff', borderColor: '#2c2f26', color: '#000000' };
@@ -786,6 +1174,41 @@ function SettingsPanel({ settings, profile, tmHistory, onSave, onClose, onReset 
                         React.createElement("span", { className: "text-[10px]", style: { color: '#5a5f4c' } }, "VDOT"),
                         React.createElement("input", { type: "number", value: p.vdot ? Number(p.vdot.toFixed(1)) : '', onChange: (e) => setP({ ...p, vdot: Number(e.target.value) }), className: "w-full rounded-sm px-2 py-1.5 font-mono border", style: whiteFieldStyle })))),
                 React.createElement("div", null,
+                    React.createElement("div", { className: "text-xs font-mono uppercase tracking-wide mb-1", style: labelStyle }, "Accessory Menus"),
+                    React.createElement("p", { className: "text-xs mb-2", style: { color: '#8b9078' } }, "One exercise per line. Each slot moves to the next exercise every pass, so a 3-exercise menu returns every third pass."),
+                    [...ACCESSORY_SLOTS.B, ...ACCESSORY_SLOTS.C].map((slot) => (React.createElement("div", { key: slot.key, className: "mb-2" },
+                        React.createElement("span", { className: "text-[10px]", style: { color: '#5a5f4c' } }, slot.label),
+                        React.createElement("textarea", { rows: 3, value: menuText[slot.key] || '', onChange: (e) => setMenuText({ ...menuText, [slot.key]: e.target.value }), className: "w-full rounded-sm px-2 py-1.5 font-mono border text-sm", style: whiteFieldStyle }))))),
+                React.createElement("div", null,
+                    React.createElement("div", { className: "text-xs font-mono uppercase tracking-wide mb-1", style: labelStyle }, "Kettlebell Weights"),
+                    React.createElement("p", { className: "text-xs mb-2", style: { color: '#8b9078' } }, "Optional. Set a current (S) and next (S+) bell for any kettlebell session. Series swap to S+ in the order 2, 3, 4, 5, then 1 \u2014 one stage per cycle, advanced by High-week RPE like training max. Leave a session's weights at 0 to skip tracking it."),
+                    [['ss', 'S&S'], ['qnd', 'Q&D'], ['aa', 'A+A']].map(([key, label]) => {
+                        const kb = getKb(p, key);
+                        return (React.createElement("div", { key: key, className: "rounded-sm p-2.5 border mb-2", style: { borderColor: '#2c2f26', backgroundColor: '#14161a' } },
+                            React.createElement("div", { className: "flex items-center justify-between mb-1.5" },
+                                React.createElement("span", { className: "text-xs font-mono", style: { color: '#e7e4d9' } }, label),
+                                kb.current > 0 && kb.next > 0 && (React.createElement("span", { className: "text-[10px] font-mono", style: { color: '#8b9078' } },
+                                    "Stage ",
+                                    kb.stage,
+                                    "/",
+                                    KB_MAX_STAGE,
+                                    " \u00B7 ",
+                                    kbPatternText(kb.stage, 5)))),
+                            React.createElement("div", { className: "grid grid-cols-2 gap-2" },
+                                React.createElement("div", null,
+                                    React.createElement("span", { className: "text-[10px]", style: { color: '#5a5f4c' } }, "Current bell"),
+                                    React.createElement("input", { type: "number", value: kb.current || '', onChange: (e) => setP({ ...p, kettlebells: { ...p.kettlebells, [key]: { ...kb, current: Number(e.target.value) || 0 } } }), className: "w-full rounded-sm px-2 py-1.5 font-mono border", style: whiteFieldStyle })),
+                                React.createElement("div", null,
+                                    React.createElement("span", { className: "text-[10px]", style: { color: '#5a5f4c' } }, "Next bell"),
+                                    React.createElement("input", { type: "number", value: kb.next || '', onChange: (e) => setP({ ...p, kettlebells: { ...p.kettlebells, [key]: { ...kb, next: Number(e.target.value) || 0 } } }), className: "w-full rounded-sm px-2 py-1.5 font-mono border", style: whiteFieldStyle }))),
+                            kb.current > 0 && kb.next > 0 && (React.createElement("div", { className: "mt-2" },
+                                React.createElement("span", { className: "text-[10px]", style: { color: '#5a5f4c' } }, "Stage (manual correction)"),
+                                React.createElement("select", { value: kb.stage, onChange: (e) => setP({ ...p, kettlebells: { ...p.kettlebells, [key]: { ...kb, stage: Number(e.target.value) } } }), className: "w-full rounded-sm px-2 py-1.5 font-mono border", style: whiteFieldStyle }, [0, 1, 2, 3, 4, 5].map((n) => React.createElement("option", { key: n, value: n },
+                                    n,
+                                    " \u2014 ",
+                                    kbPatternText(n, 5))))))));
+                    })),
+                React.createElement("div", null,
                     React.createElement("div", { className: "text-xs font-mono uppercase tracking-wide mb-1", style: { color: '#c76b52' } }, "Danger Zone"),
                     !confirmReset ? (React.createElement("button", { onClick: () => setConfirmReset(true), className: "w-full px-3 py-2 rounded-sm text-xs font-mono uppercase tracking-wide border", style: { borderColor: '#a8402f66', color: '#c76b52' } }, "Reset This App's Data")) : (React.createElement("div", { className: "rounded-sm p-3 border", style: { borderColor: '#a8402f66', backgroundColor: '#a8402f14' } },
                         React.createElement("p", { className: "text-xs mb-2", style: { color: '#e7e4d9' } }, "Erases your setup, session history, and training max on this device. Doesn't touch anything on your other installed apps, even if they share this same GitHub Pages domain. Can't be undone."),
@@ -794,7 +1217,7 @@ function SettingsPanel({ settings, profile, tmHistory, onSave, onClose, onReset 
                             React.createElement("button", { onClick: onReset, className: "flex-1 px-3 py-2 rounded-sm text-xs font-mono", style: { backgroundColor: '#a8402f', color: '#e7e4d9' } }, "Confirm Reset"))))))),
             tab === 'settings' && (React.createElement("div", { className: "flex justify-end gap-2 mt-6" },
                 React.createElement("button", { onClick: onClose, className: "px-3 py-2 text-sm font-mono uppercase tracking-wide", style: { color: '#8b9078' } }, "Cancel"),
-                React.createElement("button", { onClick: () => onSave(s, p), className: "px-4 py-2 rounded-sm text-sm font-medium", style: { backgroundColor: '#c99a2e', color: '#14161a' } }, "Save"))))));
+                React.createElement("button", { onClick: () => onSave({ ...s, accessoryMenus: Object.fromEntries(Object.entries(menuText).map(([k, v]) => [k, v.split('\n').map((x) => x.trim()).filter(Boolean)])) }, p), className: "px-4 py-2 rounded-sm text-sm font-medium", style: { backgroundColor: '#c99a2e', color: '#14161a' } }, "Save"))))));
 }
 /* ---------- Main App ---------- */
 function NovocaineApp() {
@@ -805,28 +1228,33 @@ function NovocaineApp() {
     const [history, setHistory] = useState([]);
     const [tmHistory, setTmHistory] = useState([]);
     const [needsSetup, setNeedsSetup] = useState(true);
+    const [mainView, setMainView] = useState('track'); // 'track' | 'plan'
     const [showSettings, setShowSettings] = useState(false);
     const [rollover, setRollover] = useState(null);
     const [rpeInput, setRpeInput] = useState(6);
     const [noteInput, setNoteInput] = useState('');
+    const [accInputs, setAccInputs] = useState({}); // { [slotKey]: { weight, result } }
     const [logging, setLogging] = useState(false);
     const [showTimer, setShowTimer] = useState(false);
     const [saveError, setSaveError] = useState(false);
     useEffect(() => {
-        try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (raw) {
-                const d = JSON.parse(raw);
-                setSettings(d.settings || DEFAULT_SETTINGS);
-                setProfile(d.profile || DEFAULT_PROFILE);
-                setProgress(d.progress || DEFAULT_PROGRESS);
-                setHistory(d.history || []);
-                setTmHistory(d.tmHistory || []);
-                setNeedsSetup(false);
+        (async () => {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) {
+                    const d = JSON.parse(raw);
+                    const loadedProfile = d.profile || DEFAULT_PROFILE;
+                    setSettings({ ...DEFAULT_SETTINGS, ...(d.settings || {}), ssSetsWave: DEFAULT_SETTINGS.ssSetsWave, qndRoundsWave: DEFAULT_SETTINGS.qndRoundsWave, aaSetsWave: DEFAULT_SETTINGS.aaSetsWave, exerciseNames: DEFAULT_SETTINGS.exerciseNames, tempoFormat: DEFAULT_SETTINGS.tempoFormat, accessoryScheme: DEFAULT_SETTINGS.accessoryScheme });
+                    setProfile({ ...DEFAULT_PROFILE, ...loadedProfile, kettlebells: loadedProfile.kettlebells || DEFAULT_PROFILE.kettlebells });
+                    setProgress({ ...DEFAULT_PROGRESS, ...(d.progress || {}) });
+                    setHistory(d.history || []);
+                    setTmHistory(d.tmHistory || []);
+                    setNeedsSetup(false);
+                }
             }
-        }
-        catch (e) { /* no saved state yet */ }
-        setLoaded(true);
+            catch (e) { /* no saved state yet */ }
+            setLoaded(true);
+        })();
     }, []);
     const persist = useCallback((next) => {
         try {
@@ -843,15 +1271,32 @@ function NovocaineApp() {
     const currentBase = baseList[currentIdx];
     const currentSlot = passSlots[currentIdx];
     const isTerminalLiss = currentBase === 'LISS' && currentIdx === baseList.length - 1;
-    const basePrescription = prescriptionFor(currentBase, level, isTerminalLiss, settings, profile, currentSlot);
+    const travel = progress.travelMode === 'gym' ? 'gym' : null; // anything else (incl. stale values) = home plan
+    const basePrescription = travel ? travelPrescriptionFor(currentBase, level, isTerminalLiss, settings, profile, travel) : prescriptionFor(currentBase, level, isTerminalLiss, settings, profile, currentSlot);
     const supp = supplementPrescriptionFor(currentSlot, settings, profile);
-    const timerPhases = currentBase === 'B' ? buildQndPhases(settings.qndRoundsWave[level])
-        : currentBase === 'C' ? buildAaPhases(settings.aaSetsWave[level]) : null;
+    const currentKbType = travel ? null : kbSessionTypeFor(currentBase);
+    const currentKbBreakdown = currentKbType ? kbBreakdownFor(currentKbType, level, settings, getKb(profile, currentKbType)) : null;
+    const absPass = progress.cycleCount * 9 + progress.passIndex;
+    const accRows = !travel && supp && supp.mode === 'accessory' ? accessoryRowsFor(supp.base, level, settings, profile, absPass) : null;
+    const travelAccRows = travel && supp && supp.mode === 'accessory' ? travelAccessoryRows(supp.base, level, settings, travel, absPass) : null;
+    const travelStrength = travel && supp && supp.mode === 'strength' ? travelStrengthFor(supp, level, travel) : null;
+    const swingName = travel ? TRAVEL_MOVES[travel].swing : 'Swings';
+    const kbBellLabel = currentKbBreakdown ? currentKbBreakdown.labelForUnit : null;
+    const timerPhases = currentBase === 'B' ? buildQndPhases(settings.qndRoundsWave[level], kbBellLabel, swingName)
+        : currentBase === 'C' ? buildAaPhases(settings.aaSetsWave[level], kbBellLabel, travel ? 'DB Snatch' : null) : null;
+    function changeTravelMode(m) {
+        const np = { ...progress, travelMode: m };
+        setProgress(np);
+        setLogging(false);
+        setAccInputs({});
+        persist({ settings, profile, progress: np, history, tmHistory });
+    }
     function handleSetupComplete({ settings: newSettings, profile: newProfile }) {
-        const initialTm = [{ date: new Date().toISOString(), bench: newProfile.tm.bench, frontSquat: newProfile.tm.frontSquat }];
-        const next = { settings: newSettings, profile: newProfile, progress: DEFAULT_PROGRESS, history: [], tmHistory: initialTm };
+        const mergedProfile = { ...newProfile, kettlebells: newProfile.kettlebells || DEFAULT_PROFILE.kettlebells, accessoryLog: newProfile.accessoryLog || {} };
+        const initialTm = [{ date: new Date().toISOString(), bench: mergedProfile.tm.bench, frontSquat: mergedProfile.tm.frontSquat }];
+        const next = { settings: newSettings, profile: mergedProfile, progress: DEFAULT_PROGRESS, history: [], tmHistory: initialTm };
         setSettings(newSettings);
-        setProfile(newProfile);
+        setProfile(mergedProfile);
         setProgress(DEFAULT_PROGRESS);
         setHistory([]);
         setTmHistory(initialTm);
@@ -859,10 +1304,30 @@ function NovocaineApp() {
         persist(next);
     }
     function advance(rpe) {
+        let loggedProfile = profile;
+        let accNote = null;
+        if (accRows) {
+            const log = { ...(profile.accessoryLog || {}) };
+            const parts = [];
+            accRows.forEach((r) => {
+                const inp = accInputs[r.key] || {};
+                const result = Number(inp.result);
+                if (!r.name || !result)
+                    return;
+                const weight = inp.weight !== '' && inp.weight != null ? Number(inp.weight) || 0 : (r.suggest && r.suggest.weight) || 0;
+                log[r.name] = { weight, result, rpe: r.scheme.rpe, lo: r.scheme.lo, hi: r.scheme.hi, level, date: new Date().toISOString() };
+                parts.push(`${r.name} ${weight > 0 ? `${weight} lb × ` : ''}${result}${r.kind === 'time' ? ' s' : ''}`);
+            });
+            if (parts.length) {
+                loggedProfile = { ...profile, accessoryLog: log };
+                accNote = parts.join(' · ');
+            }
+        }
         const entry = {
             date: new Date().toISOString(), passIndex: progress.passIndex, level,
             base: currentBase, baseHeadline: basePrescription.headline,
-            supplement: supp ? supp.name : null, note: supp && supp.mode === 'freeform' ? noteInput : null, rpe,
+            supplement: travelStrength ? travelStrength.name : supp ? supp.name : null, note: travelAccRows ? travelAccRows.map((r) => r.name).join(' · ') : accNote, rpe, alt: travel,
+            kbWeight: currentKbBreakdown ? (currentKbBreakdown.hasPlus ? `${currentKbBreakdown.pattern} ${currentKbBreakdown.current}/${currentKbBreakdown.next}` : `${currentKbBreakdown.current}`) : null,
         };
         let nextIdx = currentIdx + 1;
         let nextPass = progress.passIndex;
@@ -872,16 +1337,28 @@ function NovocaineApp() {
         let rpeBucketLM = [...(progress.rpeThisCycleLM || [])];
         let rpeBucketThreshold = [...(progress.rpeThisCycleThreshold || [])];
         let rpeBucketEasy = [...(progress.rpeThisCycleEasy || [])];
-        if (level === 'H' && rpe != null && supp && supp.mode === 'strength' && supp.tmKey === 'bench')
-            rpeBucketBench.push(rpe);
-        if (level === 'H' && rpe != null && supp && supp.mode === 'strength' && supp.tmKey === 'frontSquat')
-            rpeBucketSquat.push(rpe);
-        if ((level === 'L' || level === 'M') && rpe != null)
-            rpeBucketLM.push(rpe);
-        if (level === 'H' && rpe != null && supp && supp.mode === 'endurance' && supp.zone === 'threshold')
-            rpeBucketThreshold.push(rpe);
-        if (level === 'H' && rpe != null && supp && supp.mode === 'endurance' && supp.zone === 'easy')
-            rpeBucketEasy.push(rpe);
+        let rpeBucketSS = [...(progress.rpeThisCycleSS || [])];
+        let rpeBucketQnD = [...(progress.rpeThisCycleQnD || [])];
+        let rpeBucketAA = [...(progress.rpeThisCycleAA || [])];
+        const countsForProgression = !travel; // alt sessions never feed TM / VDOT / bell progression
+        if (countsForProgression) {
+            if (level === 'H' && rpe != null && supp && supp.mode === 'strength' && supp.tmKey === 'bench')
+                rpeBucketBench.push(rpe);
+            if (level === 'H' && rpe != null && supp && supp.mode === 'strength' && supp.tmKey === 'frontSquat')
+                rpeBucketSquat.push(rpe);
+            if ((level === 'L' || level === 'M') && rpe != null)
+                rpeBucketLM.push(rpe);
+            if (level === 'H' && rpe != null && supp && supp.mode === 'endurance' && supp.zone === 'threshold')
+                rpeBucketThreshold.push(rpe);
+            if (level === 'H' && rpe != null && supp && supp.mode === 'endurance' && supp.zone === 'easy')
+                rpeBucketEasy.push(rpe);
+            if (level === 'H' && rpe != null && currentKbType === 'ss')
+                rpeBucketSS.push(rpe);
+            if (level === 'H' && rpe != null && currentKbType === 'qnd')
+                rpeBucketQnD.push(rpe);
+            if (level === 'H' && rpe != null && currentKbType === 'aa')
+                rpeBucketAA.push(rpe);
+        }
         let triggerRollover = null;
         if (nextIdx >= baseList.length) {
             nextIdx = 0;
@@ -893,32 +1370,46 @@ function NovocaineApp() {
                     avgBench: avg(rpeBucketBench), avgSquat: avg(rpeBucketSquat),
                     lmSuggest: rpeBucketLM.some((r) => r <= 5),
                     avgThreshold: avg(rpeBucketThreshold), avgEasy: avg(rpeBucketEasy),
+                    avgSS: avg(rpeBucketSS), avgQnD: avg(rpeBucketQnD), avgAA: avg(rpeBucketAA),
                 };
                 rpeBucketBench = [];
                 rpeBucketSquat = [];
                 rpeBucketLM = [];
                 rpeBucketThreshold = [];
                 rpeBucketEasy = [];
+                rpeBucketSS = [];
+                rpeBucketQnD = [];
+                rpeBucketAA = [];
             }
         }
-        const newProgress = { passIndex: nextPass, sessionIndexInPass: nextIdx, cycleCount: nextCycle, rpeThisCycleBench: rpeBucketBench, rpeThisCycleSquat: rpeBucketSquat, rpeThisCycleLM: rpeBucketLM, rpeThisCycleThreshold: rpeBucketThreshold, rpeThisCycleEasy: rpeBucketEasy };
+        const newProgress = {
+            passIndex: nextPass, sessionIndexInPass: nextIdx, cycleCount: nextCycle,
+            rpeThisCycleBench: rpeBucketBench, rpeThisCycleSquat: rpeBucketSquat, rpeThisCycleLM: rpeBucketLM,
+            rpeThisCycleThreshold: rpeBucketThreshold, rpeThisCycleEasy: rpeBucketEasy,
+            rpeThisCycleSS: rpeBucketSS, rpeThisCycleQnD: rpeBucketQnD, rpeThisCycleAA: rpeBucketAA,
+            travelMode: travel,
+        };
         const newHistory = [entry, ...history].slice(0, 500);
         setProgress(newProgress);
         setHistory(newHistory);
         setLogging(false);
         setNoteInput('');
-        persist({ settings, profile, progress: newProgress, history: newHistory, tmHistory });
+        setAccInputs({});
+        if (loggedProfile !== profile)
+            setProfile(loggedProfile);
+        persist({ settings, profile: loggedProfile, progress: newProgress, history: newHistory, tmHistory });
         if (triggerRollover != null)
             setRollover(triggerRollover);
     }
     function skipSession() {
         advance(null);
     }
-    function applyRollover(benchRows, squatRows, vdotPoints) {
+    function applyRollover(benchRows, squatRows, vdotPoints, kbDelta) {
         const nextProfile = {
             ...profile,
             tm: { bench: stepTmRows(profile.tm.bench, benchRows), frontSquat: stepTmRows(profile.tm.frontSquat, squatRows) },
             vdot: profile.vdot ? Math.max(0, profile.vdot + vdotPoints) : profile.vdot,
+            kettlebells: applyKbDelta(profile.kettlebells, kbDelta, settings),
         };
         const nextTmHistory = [...tmHistory, { date: new Date().toISOString(), bench: nextProfile.tm.bench, frontSquat: nextProfile.tm.frontSquat }];
         setProfile(nextProfile);
@@ -940,65 +1431,112 @@ function NovocaineApp() {
                     React.createElement("span", { className: "font-display text-lg tracking-wide" }, "NOVOCAINE")),
                 !needsSetup && (React.createElement("button", { onClick: () => setShowSettings(true) },
                     React.createElement(SettingsIcon, { size: 18, className: "text-[#8b9078]" })))),
-            needsSetup ? (React.createElement(Setup, { onComplete: handleSetupComplete })) : (React.createElement("div", { className: "space-y-6" },
-                React.createElement(CycleTrack, { passIndex: progress.passIndex, sessionIndexInPass: currentIdx, baseList: baseList }),
-                React.createElement("div", { className: "border border-[#2c2f26] rounded-sm p-5", style: { background: `linear-gradient(135deg, ${BASE_INFO[currentBase].color}14, transparent)` } },
-                    React.createElement("div", { className: "flex items-center justify-between mb-3" },
-                        React.createElement(Badge, { color: BASE_INFO[currentBase].color }, BASE_INFO[currentBase].kind),
-                        React.createElement(LevelChip, { level: level })),
-                    React.createElement("h2", { className: "font-display text-2xl mb-0.5" }, BASE_INFO[currentBase].name),
-                    React.createElement("p", { className: "text-xs text-[#8b9078] mb-4" }, BASE_INFO[currentBase].full),
-                    React.createElement("div", { className: "font-mono text-3xl text-[#c99a2e] mb-1" }, basePrescription.headline),
-                    React.createElement("p", { className: "text-sm text-[#8b9078] mb-4" }, basePrescription.detail),
-                    currentBase === 'A' && (React.createElement(SsSetTracker, { key: `ss-${progress.passIndex}-${currentIdx}`, totalSets: settings.ssSetsWave[level] })),
-                    timerPhases && (React.createElement("div", { className: "border-t pt-3 mt-1", style: { borderColor: '#2c2f26' } },
-                        React.createElement("button", { onClick: () => setShowTimer(true), className: "w-full flex items-center justify-center gap-1.5 rounded-sm py-2.5 text-sm font-medium border", style: { borderColor: '#c99a2e55', color: '#c99a2e' } },
-                            React.createElement(TimerIcon, { size: 15 }),
-                            " Start Set Timer"))),
-                    supp && (React.createElement("div", { className: "border-t border-[#2c2f26] pt-3 mt-1" },
-                        React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest text-[#8b9078] mb-1" },
-                            "Supplement \u2014 ",
-                            supp.mode === 'endurance' ? 'Endurance' : 'Strength',
-                            " ",
-                            currentSlot.subLetter),
-                        React.createElement("div", { className: "text-sm text-[#e7e4d9]" }, supp.name),
-                        supp.mode === 'strength' ? (React.createElement(React.Fragment, null,
-                            React.createElement("div", { className: "font-mono text-sm text-[#c99a2e] mt-0.5" }, profile.tm[supp.tmKey]
-                                ? `${settings.strengthScheme[level].sets}×${settings.strengthScheme[level].reps} @ ${tmTableLookup(profile.tm[supp.tmKey], settings.strengthScheme[level].pct)} (${settings.strengthScheme[level].pct}% TM)`
-                                : 'Set training max in Settings'),
-                            supp.includesPullup && (React.createElement("div", { className: "mt-2 pt-2 border-t border-[#2c2f2680]" },
-                                React.createElement("div", { className: "text-sm text-[#e7e4d9]" }, "Weighted Pull-Up"),
-                                React.createElement("div", { className: "font-mono text-sm text-[#c99a2e] mt-0.5" }, pullupLadderText(level)))))) : supp.mode === 'freeform' ? (React.createElement("textarea", { value: noteInput, onChange: (e) => setNoteInput(e.target.value), placeholder: "Log what you did \u2014 exercise, load, sets/reps...", rows: 2, className: "w-full mt-1.5 bg-[#14161a] border border-[#2c2f26] rounded-sm px-2.5 py-2 text-sm text-[#e7e4d9] focus:outline-none focus:border-[#c99a2e] resize-none" })) : (React.createElement("div", { className: "font-mono text-sm text-[#c99a2e] mt-0.5" }, (() => {
-                            const lookupVdot = supp.zone === 'threshold' ? profile.vdot - 1 : profile.vdot;
-                            const p = paceForZone(lookupVdot, supp.zone);
-                            if (!p)
-                                return 'Set VDOT in Settings';
-                            const label = `${p.pace} (${p.mph} mph treadmill)`;
-                            return supp.zone === 'easy' ? `Easy pace, RPE 3–4 · ${label}` : label;
-                        })())))),
-                    !logging ? (React.createElement("div", { className: "flex gap-2 mt-5" },
-                        React.createElement("button", { onClick: () => setLogging(true), className: "flex-1 flex items-center justify-center gap-1.5 bg-[#c99a2e] text-[#14161a] rounded-sm py-2.5 text-sm font-medium" },
-                            React.createElement(Check, { size: 15 }),
-                            " Log Complete"),
-                        React.createElement("button", { onClick: skipSession, className: "px-3 border border-[#2c2f26] rounded-sm text-[#8b9078]" },
-                            React.createElement(SkipForward, { size: 16 })))) : (React.createElement("div", { className: "mt-5 border-t border-[#2c2f26] pt-4" },
-                        React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest text-[#8b9078] mb-2" },
-                            "RPE \u2014 ",
-                            rpeInput),
-                        React.createElement("input", { type: "range", min: 1, max: 10, value: rpeInput, onChange: (e) => setRpeInput(Number(e.target.value)), className: "w-full accent-[#c99a2e]" }),
-                        React.createElement("div", { className: "flex gap-2 mt-3" },
-                            React.createElement("button", { onClick: () => advance(rpeInput), className: "flex-1 bg-[#c99a2e] text-[#14161a] rounded-sm py-2.5 text-sm font-medium" }, "Save"),
-                            React.createElement("button", { onClick: () => setLogging(false), className: "px-4 border border-[#2c2f26] rounded-sm text-[#8b9078] text-sm" }, "Cancel"))))),
-                history.length > 0 && (React.createElement("div", null,
-                    React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest text-[#8b9078] mb-2" }, "History"),
-                    React.createElement("div", { className: "space-y-1.5 max-h-64 overflow-y-auto" }, history.slice(0, 20).map((h, i) => (React.createElement("div", { key: i, className: "border-b border-[#2c2f26] pb-1.5" },
-                        React.createElement("div", { className: "flex items-center justify-between text-xs" },
-                            React.createElement("div", { className: "flex items-center gap-2" },
-                                React.createElement(Badge, { color: BASE_INFO[h.base].color }, BASE_INFO[h.base].name),
-                                React.createElement("span", { className: "text-[#8b9078]" }, new Date(h.date).toLocaleDateString())),
-                            React.createElement("span", { className: "font-mono text-[#5a5f4c]" }, h.rpe != null ? `RPE ${h.rpe}` : 'skipped')),
-                        h.note && React.createElement("div", { className: "text-[11px] text-[#8b9078] mt-1 pl-0.5" }, h.note))))))),
-                saveError && React.createElement("p", { className: "text-xs text-[#a8402f]" }, "Couldn't save \u2014 your progress may not persist.")))),
+            needsSetup ? (React.createElement(Setup, { onComplete: handleSetupComplete })) : (React.createElement(React.Fragment, null,
+                React.createElement("div", { className: "flex gap-1 mb-5 border rounded-sm p-1 w-fit", style: { borderColor: '#2c2f26' } }, [['track', 'Track'], ['plan', 'Plan']].map(([id, label]) => (React.createElement("button", { key: id, onClick: () => setMainView(id), className: "px-3 py-1.5 text-xs font-mono rounded-sm", style: mainView === id ? { backgroundColor: '#c99a2e', color: '#14161a' } : { color: '#8b9078' } }, label)))),
+                React.createElement("div", { className: "flex items-center gap-2 mb-5 -mt-2" },
+                    React.createElement("span", { className: "text-[10px] font-mono uppercase tracking-widest", style: { color: travel ? '#c99a2e' : '#8b9078' } }, "Travel Mode"),
+                    React.createElement("div", { className: "flex gap-1 border rounded-sm p-0.5", style: { borderColor: travel ? '#c99a2e66' : '#2c2f26' } }, [[null, 'Off'], ['gym', 'Hotel gym']].map(([id, label]) => (React.createElement("button", { key: label, onClick: () => changeTravelMode(id), className: "px-2 py-1 text-[11px] font-mono rounded-sm", style: travel === id ? { backgroundColor: id ? '#c99a2e' : '#2c2f26', color: id ? '#14161a' : '#e7e4d9' } : { color: '#8b9078' } }, label))))),
+                mainView === 'plan' ? (React.createElement(PlanTab, { settings: settings, profile: profile, progress: progress, baseList: baseList, passSlots: passSlots })) : (React.createElement("div", { className: "space-y-6" },
+                    React.createElement(CycleTrack, { passIndex: progress.passIndex, sessionIndexInPass: currentIdx, baseList: baseList }),
+                    React.createElement("div", { className: "border border-[#2c2f26] rounded-sm p-5", style: { background: `linear-gradient(135deg, ${BASE_INFO[currentBase].color}14, transparent)` } },
+                        React.createElement("div", { className: "flex items-center justify-between mb-3" },
+                            React.createElement(Badge, { color: BASE_INFO[currentBase].color }, BASE_INFO[currentBase].kind),
+                            React.createElement(LevelChip, { level: level })),
+                        travel && (React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest mb-2", style: { color: '#c99a2e' } },
+                            "Travel alt \u00B7 ",
+                            TRAVEL_MODES[travel],
+                            " \u00B7 RPE not used for progression")),
+                        React.createElement("h2", { className: "font-display text-2xl mb-0.5" }, BASE_INFO[currentBase].name),
+                        React.createElement("p", { className: "text-xs text-[#8b9078] mb-4" }, BASE_INFO[currentBase].full),
+                        React.createElement("div", { className: "font-mono text-3xl text-[#c99a2e] mb-1" }, basePrescription.headline),
+                        currentKbBreakdown && (React.createElement("div", { className: "font-mono text-sm mb-1", style: { color: '#c99a2e' } }, kbLineFor(currentKbBreakdown, currentKbType))),
+                        React.createElement("p", { className: "text-sm text-[#8b9078] mb-4" }, basePrescription.detail),
+                        currentBase === 'A' && (React.createElement(SsSetTracker, { key: `ss-${progress.passIndex}-${currentIdx}-${travel || 'home'}`, totalSets: settings.ssSetsWave[level], bellFor: kbBellLabel, swingName: swingName, getupName: travel ? TRAVEL_MOVES[travel].getup : 'Get-Ups' })),
+                        timerPhases && (React.createElement("div", { className: "border-t pt-3 mt-1", style: { borderColor: '#2c2f26' } },
+                            React.createElement("button", { onClick: () => setShowTimer(true), className: "w-full flex items-center justify-center gap-1.5 rounded-sm py-2.5 text-sm font-medium border", style: { borderColor: '#c99a2e55', color: '#c99a2e' } },
+                                React.createElement(TimerIcon, { size: 15 }),
+                                " Start Set Timer"))),
+                        supp && (React.createElement("div", { className: "border-t border-[#2c2f26] pt-3 mt-1" },
+                            React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest text-[#8b9078] mb-1" },
+                                "Supplement \u2014 ",
+                                supp.mode === 'endurance' ? 'Endurance' : 'Strength',
+                                " ",
+                                currentSlot.subLetter),
+                            React.createElement("div", { className: "text-sm text-[#e7e4d9]" }, travelStrength ? travelStrength.name : supp.name),
+                            travelStrength ? (React.createElement(React.Fragment, null,
+                                React.createElement("div", { className: "font-mono text-sm text-[#c99a2e] mt-0.5" },
+                                    travelStrength.sets,
+                                    "\u00D7",
+                                    travelStrength.reps,
+                                    " @ RPE ",
+                                    travelStrength.rpe),
+                                React.createElement("div", { className: "text-xs text-[#8b9078]" },
+                                    "Choose the variation or load that makes the last rep feel like RPE ",
+                                    travelStrength.rpe,
+                                    "."),
+                                travelStrength.pullup && (React.createElement("div", { className: "mt-2 pt-2 border-t border-[#2c2f2680]" },
+                                    React.createElement("div", { className: "font-mono text-sm text-[#c99a2e]" }, travelStrength.pullup))))) : travelAccRows ? (React.createElement("div", { style: { marginTop: 4 } }, travelAccRows.map((row) => (React.createElement("div", { key: row.key, style: { borderTop: '1px solid #2c2f2680', paddingTop: 8, marginTop: 8 } },
+                                React.createElement("div", { style: { fontSize: 10, fontFamily: 'monospace', textTransform: 'uppercase', letterSpacing: '0.1em', color: '#8b9078' } }, row.label),
+                                React.createElement("div", { style: { fontSize: 14, color: '#e7e4d9' } }, row.name),
+                                React.createElement("div", { style: { fontFamily: 'monospace', fontSize: 14, color: '#c99a2e' } }, accessorySchemeText(row.kind, row.scheme))))))) : supp.mode === 'strength' ? (React.createElement(React.Fragment, null,
+                                React.createElement("div", { className: "font-mono text-sm text-[#c99a2e] mt-0.5" }, profile.tm[supp.tmKey]
+                                    ? `${settings.strengthScheme[level].sets}×${settings.strengthScheme[level].reps} @ ${tmTableLookup(profile.tm[supp.tmKey], settings.strengthScheme[level].pct)} (${settings.strengthScheme[level].pct}% TM)`
+                                    : 'Set training max in Settings'),
+                                supp.includesPullup && (React.createElement("div", { className: "mt-2 pt-2 border-t border-[#2c2f2680]" },
+                                    React.createElement("div", { className: "text-sm text-[#e7e4d9]" }, "Weighted Pull-Up"),
+                                    React.createElement("div", { className: "font-mono text-sm text-[#c99a2e] mt-0.5" }, pullupLadderText(level)))))) : supp.mode === 'accessory' && accRows ? (React.createElement("div", { style: { marginTop: 4 } }, accRows.map((row) => {
+                                const inp = accInputs[row.key] || { weight: '', result: '' };
+                                const setInp = (patch) => setAccInputs({ ...accInputs, [row.key]: { ...inp, ...patch } });
+                                const fieldStyle = { backgroundColor: '#ffffff', color: '#000000', border: '1px solid #2c2f26', borderRadius: 3, padding: '6px 8px', fontFamily: 'monospace', fontSize: 14, width: '100%' };
+                                return (React.createElement("div", { key: row.key, style: { borderTop: '1px solid #2c2f2680', paddingTop: 8, marginTop: 8 } },
+                                    React.createElement("div", { style: { fontSize: 10, fontFamily: 'monospace', textTransform: 'uppercase', letterSpacing: '0.1em', color: '#8b9078' } }, row.label),
+                                    React.createElement("div", { style: { fontSize: 14, color: '#e7e4d9' } }, row.name || 'Add exercises in Settings'),
+                                    row.name && (React.createElement(React.Fragment, null,
+                                        React.createElement("div", { style: { fontFamily: 'monospace', fontSize: 14, color: '#c99a2e' } }, accessorySchemeText(row.kind, row.scheme)),
+                                        React.createElement("div", { style: { fontSize: 12, color: '#8b9078' } }, row.suggest.text),
+                                        React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 6 } },
+                                            React.createElement("input", { type: "number", inputMode: "decimal", value: inp.weight, onChange: (e) => setInp({ weight: e.target.value }), placeholder: row.suggest.weight != null ? `lb (${row.suggest.weight})` : 'lb', style: fieldStyle }),
+                                            React.createElement("input", { type: "number", inputMode: "numeric", value: inp.result, onChange: (e) => setInp({ result: e.target.value }), placeholder: row.kind === 'time' ? 'last-set sec' : 'last-set reps', style: fieldStyle }))))));
+                            }))) : (React.createElement("div", { className: "font-mono text-sm text-[#c99a2e] mt-0.5" },
+                                (() => {
+                                    const lookupVdot = supp.zone === 'threshold' ? profile.vdot - 1 : profile.vdot;
+                                    const p = paceForZone(lookupVdot, supp.zone);
+                                    if (!p)
+                                        return 'Set VDOT in Settings';
+                                    const label = `${p.pace} (${p.mph} mph treadmill @1%)`;
+                                    return supp.zone === 'easy' ? `Easy pace, RPE 3–4 · ${label}` : label;
+                                })(),
+                                supp.zone === 'threshold' && tempoFormatFor(level, settings) && (React.createElement("div", { style: { color: '#e7e4d9', marginTop: 2 } },
+                                    tempoFormatFor(level, settings).text,
+                                    " \u00B7 ",
+                                    tempoFormatFor(level, settings).total,
+                                    " min at threshold")))))),
+                        !logging ? (React.createElement("div", { className: "flex gap-2 mt-5" },
+                            React.createElement("button", { onClick: () => setLogging(true), className: "flex-1 flex items-center justify-center gap-1.5 bg-[#c99a2e] text-[#14161a] rounded-sm py-2.5 text-sm font-medium" },
+                                React.createElement(Check, { size: 15 }),
+                                " Log Complete"),
+                            React.createElement("button", { onClick: skipSession, className: "px-3 border border-[#2c2f26] rounded-sm text-[#8b9078]" },
+                                React.createElement(SkipForward, { size: 16 })))) : (React.createElement("div", { className: "mt-5 border-t border-[#2c2f26] pt-4" },
+                            React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest text-[#8b9078] mb-2" },
+                                "RPE \u2014 ",
+                                rpeInput),
+                            React.createElement("input", { type: "range", min: 1, max: 10, value: rpeInput, onChange: (e) => setRpeInput(Number(e.target.value)), className: "w-full accent-[#c99a2e]" }),
+                            React.createElement("div", { className: "flex gap-2 mt-3" },
+                                React.createElement("button", { onClick: () => advance(rpeInput), className: "flex-1 bg-[#c99a2e] text-[#14161a] rounded-sm py-2.5 text-sm font-medium" }, "Save"),
+                                React.createElement("button", { onClick: () => setLogging(false), className: "px-4 border border-[#2c2f26] rounded-sm text-[#8b9078] text-sm" }, "Cancel"))))),
+                    history.length > 0 && (React.createElement("div", null,
+                        React.createElement("div", { className: "text-[10px] font-mono uppercase tracking-widest text-[#8b9078] mb-2" }, "History"),
+                        React.createElement("div", { className: "space-y-1.5 max-h-64 overflow-y-auto" }, history.slice(0, 20).map((h, i) => (React.createElement("div", { key: i, className: "border-b border-[#2c2f26] pb-1.5" },
+                            React.createElement("div", { className: "flex items-center justify-between text-xs" },
+                                React.createElement("div", { className: "flex items-center gap-2" },
+                                    React.createElement(Badge, { color: BASE_INFO[h.base].color }, BASE_INFO[h.base].name),
+                                    React.createElement("span", { className: "text-[#8b9078]" }, new Date(h.date).toLocaleDateString())),
+                                React.createElement("span", { className: "font-mono text-[#5a5f4c]" },
+                                    h.alt ? `${TRAVEL_MODES[h.alt]} alt · ` : '',
+                                    h.rpe != null ? `RPE ${h.rpe}` : 'skipped',
+                                    h.kbWeight ? ` · ${h.kbWeight}` : '')),
+                            h.note && React.createElement("div", { className: "text-[11px] text-[#8b9078] mt-1 pl-0.5" }, h.note))))))),
+                    saveError && React.createElement("p", { className: "text-xs text-[#a8402f]" }, "Couldn't save \u2014 your progress may not persist.")))))),
         showSettings && (React.createElement(SettingsPanel, { settings: settings, profile: profile, tmHistory: tmHistory, onClose: () => setShowSettings(false), onSave: (s, p) => {
                 const nextTmHistory = [...tmHistory, { date: new Date().toISOString(), bench: p.tm.bench, frontSquat: p.tm.frontSquat }];
                 setSettings(s);
@@ -1006,7 +1544,7 @@ function NovocaineApp() {
                 setTmHistory(nextTmHistory);
                 setShowSettings(false);
                 persist({ settings: s, profile: p, progress, history, tmHistory: nextTmHistory });
-            }, onReset: () => {
+            }, onReset: async () => {
                 try {
                     localStorage.removeItem(STORAGE_KEY);
                 }
@@ -1019,7 +1557,7 @@ function NovocaineApp() {
                 setNeedsSetup(true);
                 setShowSettings(false);
             } })),
-        rollover != null && (React.createElement(RolloverModal, { avgBench: rollover.avgBench, avgSquat: rollover.avgSquat, lmSuggest: rollover.lmSuggest, avgThreshold: rollover.avgThreshold, avgEasy: rollover.avgEasy, category: settings.category, currentTm: profile.tm, currentVdot: profile.vdot, onApply: applyRollover, onDismiss: () => setRollover(null) })),
+        rollover != null && (React.createElement(RolloverModal, { avgBench: rollover.avgBench, avgSquat: rollover.avgSquat, lmSuggest: rollover.lmSuggest, avgThreshold: rollover.avgThreshold, avgEasy: rollover.avgEasy, avgSS: rollover.avgSS, avgQnD: rollover.avgQnD, avgAA: rollover.avgAA, category: settings.category, currentTm: profile.tm, currentVdot: profile.vdot, kettlebells: profile.kettlebells, settings: settings, onApply: applyRollover, onDismiss: () => setRollover(null) })),
         showTimer && timerPhases && (React.createElement(IntervalTimer, { title: BASE_INFO[currentBase].name, phases: timerPhases, onClose: () => setShowTimer(false) }))));
 }
 ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(NovocaineApp));
